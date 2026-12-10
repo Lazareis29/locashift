@@ -34,3 +34,75 @@ jobs:
 
       - name: Cache Rust build
         uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            idevice/target
+          key: idevice-ios-${{ env.IDEVICE_COMMIT }}-v1
+
+      - name: Build idevice for iPhone
+        working-directory: idevice/ffi
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)" \
+          IPHONEOS_DEPLOYMENT_TARGET=17.4 \
+            cargo build --release --target aarch64-apple-ios
+          cp idevice.h ../../ios/LocaShift/idevice/idevice.h
+          cp ../target/aarch64-apple-ios/release/libidevice_ffi.a ../../ios/LocaShift/idevice/
+          ls -la ../../ios/LocaShift/idevice/
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          python3 tools/make_icon.py LocaShift/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build app (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project LocaShift.xcodeproj -target LocaShift -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SYMROOT="$PWD/build" build 2>&1 | tee xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          if ! grep -q "BUILD SUCCEEDED" xcodebuild.log; then
+            echo "::error::Xcode build failed"
+            grep -E "error:" -A4 xcodebuild.log | head -120
+            exit 1
+          fi
+          test -d build/Release-iphoneos/LocaShift.app
+
+      - name: Package .ipa
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/LocaShift.app Payload/
+          zip -qry LocaShift.ipa Payload
+          ls -la LocaShift.ipa
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ios/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocaShift-ipa
+          path: ios/LocaShift.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: LocaShift iOS build ${{ github.run_number }}
+          body: |
+            Unsigned build. Install it with iLoader ("Import IPA") using your Apple ID.
+          files: ios/LocaShift.ipa
+          make_latest: true
