@@ -194,10 +194,12 @@ final class SpoofEngine: ObservableObject {
         pushInFlight = true
         if !connected { connecting = true }
         let settings = LinkSettings.load()
+        let target = c
         DeviceLink.shared.queue.async { [weak self] in
-            var errorText: String?
+            let errorText: String?
             do {
-                try DeviceLink.shared.set(c, settings: settings)
+                try DeviceLink.shared.set(target, settings: settings)
+                errorText = nil
             } catch {
                 errorText = error.localizedDescription
             }

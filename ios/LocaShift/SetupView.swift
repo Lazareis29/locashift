@@ -114,10 +114,12 @@ struct SetupView: View {
         testResult = nil
         let settings = LinkSettings.load()
         DeviceLink.shared.queue.async {
-            var message = "Connected! LocaShift can control this iPhone's location."
-            var ok = true
+            let message: String
+            let ok: Bool
             do {
                 try DeviceLink.shared.testConnection(settings: settings)
+                ok = true
+                message = "Connected! LocaShift can control this iPhone's location."
             } catch {
                 ok = false
                 message = error.localizedDescription
