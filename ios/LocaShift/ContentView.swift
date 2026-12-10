@@ -1,0 +1,377 @@
+import MapKit
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject private var engine: SpoofEngine
+    @EnvironmentObject private var places: PlacesStore
+    @EnvironmentObject private var real: RealLocation
+
+    @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var pin: CLLocationCoordinate2D?
+    @State private var query = ""
+    @State private var showSetup = false
+    @State private var showSaved = false
+    @State private var showJoystick = false
+    @State private var askSaveName = false
+    @State private var saveName = ""
+    @State private var bigJump: BigJump?
+    @State private var toast: String?
+    @State private var routing = false
+    @State private var hasPairing = PairingStore.exists
+
+    struct BigJump: Identifiable {
+        let id = UUID()
+        let target: CLLocationCoordinate2D
+        let km: Double
+    }
+
+    var body: some View {
+        ZStack {
+            map
+            VStack(spacing: 8) {
+                searchBar
+                statusPill
+                if !hasPairing { setupBanner }
+                Spacer()
+                if showJoystick {
+                    HStack {
+                        Spacer()
+                        JoystickView { b, m in engine.setJoystick(bearing: b, magnitude: m) }
+                            .frame(width: 150, height: 150)
+                    }
+                }
+                controls
+            }
+            .padding(12)
+
+            if let toast {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.footnote)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(.black.opacity(0.8), in: Capsule())
+                        .foregroundStyle(.white)
+                        .padding(.bottom, 260)
+                }
+                .transition(.opacity)
+            }
+        }
+        .sheet(isPresented: $showSetup, onDismiss: { hasPairing = PairingStore.exists }) {
+            SetupView()
+        }
+        .sheet(isPresented: $showSaved) { savedSheet }
+        .alert("Save this spot", isPresented: $askSaveName) {
+            TextField("Name (e.g. Library)", text: $saveName)
+            Button("Save") { saveSpot() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "That's a big jump",
+            isPresented: Binding(get: { bigJump != nil }, set: { if !$0 { bigJump = nil } }),
+            titleVisibility: .visible,
+            presenting: bigJump
+        ) { jump in
+            Button("Drive there") {
+                engine.travelMode = .drive
+                startTravel(to: jump.target)
+            }
+            Button("Teleport anyway") { engine.teleport(to: jump.target) }
+            Button("Cancel", role: .cancel) {}
+        } message: { jump in
+            Text(String(format: "That spot is %.1f km away. Driving there would take about %@. Jumping there instantly can look strange on Life360's map.",
+                        jump.km, Geo.formatDuration(seconds: jump.km / 60 * 3600)))
+        }
+    }
+
+    // MARK: - Map
+
+    private var map: some View {
+        MapReader { proxy in
+            Map(position: $camera) {
+                if let pin {
+                    Marker("Pin", coordinate: pin).tint(.red)
+                }
+                if engine.remainingRoute.count > 1 {
+                    MapPolyline(coordinates: engine.remainingRoute)
+                        .stroke(.purple, lineWidth: 5)
+                }
+                if engine.isActive, let p = engine.position {
+                    Annotation("Fake location", coordinate: p) {
+                        Circle()
+                            .fill(Color.purple)
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().stroke(.white, lineWidth: 4))
+                            .shadow(radius: 3)
+                    }
+                }
+            }
+            .mapControls {
+                MapCompass()
+                MapScaleView()
+            }
+            .onTapGesture { point in
+                if let c = proxy.convert(point, from: .local) { pin = c }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    // MARK: - Top
+
+    private var searchBar: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search a place or paste lat, lng", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { Task { await search() } }
+            Button {
+                showSetup = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: Capsule())
+    }
+
+    private var statusPill: some View {
+        HStack {
+            Text(statusText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(statusColor.opacity(0.9), in: Capsule())
+                .lineLimit(3)
+            Spacer()
+        }
+    }
+
+    private var statusText: String {
+        if routing { return "Finding a route…" }
+        if !engine.isActive { return "Fake location is OFF (real GPS)" }
+        if let err = engine.lastError { return err }
+        if !engine.connected { return "Connecting to iPhone…" }
+        guard let p = engine.position else { return "FAKE ON" }
+        let mode: String
+        switch engine.mode {
+        case .travel: mode = "traveling"
+        case .joystick: mode = "joystick"
+        default: mode = "holding"
+        }
+        return String(format: "FAKE ON · %.5f, %.5f · %@ · %.0f km/h", p.latitude, p.longitude, mode, engine.currentSpeed * 3.6)
+    }
+
+    private var statusColor: Color {
+        if !engine.isActive { return .gray }
+        if engine.lastError != nil { return .red }
+        return engine.connected ? .purple : .orange
+    }
+
+    private var setupBanner: some View {
+        Button {
+            showSetup = true
+        } label: {
+            HStack {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text("One-time setup needed: import your pairing file")
+                    .font(.footnote.weight(.semibold))
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .padding(12)
+            .background(.yellow.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(.black)
+        }
+    }
+
+    // MARK: - Bottom controls
+
+    private var controls: some View {
+        VStack(spacing: 8) {
+            Picker("Speed", selection: $engine.travelMode) {
+                ForEach(TravelMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                Button("Teleport here") { teleportPressed() }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("Travel here") { travelPressed() }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+            }
+            HStack(spacing: 8) {
+                Button("Saved") { showSaved = true }.frame(maxWidth: .infinity)
+                Button("Save spot") {
+                    saveName = ""
+                    askSaveName = true
+                }.frame(maxWidth: .infinity)
+                Button(showJoystick ? "Hide stick" : "Joystick") { toggleJoystick() }
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+
+            Button(role: .destructive) {
+                showJoystick = false
+                engine.stop()
+                flash("Back to your real location")
+            } label: {
+                Text("STOP: back to real location")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .disabled(!engine.isActive)
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var savedSheet: some View {
+        NavigationStack {
+            List {
+                if places.places.isEmpty {
+                    Text("No saved spots yet. Drop a pin and tap Save spot.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(places.places) { place in
+                    Button(place.name) {
+                        setPinAndFocus(place.coordinate)
+                        showSaved = false
+                    }
+                }
+                .onDelete { places.remove(at: $0) }
+            }
+            .navigationTitle("Saved spots")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showSaved = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func ready() -> Bool {
+        hasPairing = PairingStore.exists
+        if !hasPairing {
+            showSetup = true
+            return false
+        }
+        return true
+    }
+
+    /// Where "you" currently are: the fake spot if faking, otherwise the real GPS.
+    private var currentReference: CLLocationCoordinate2D? {
+        engine.isActive ? engine.position : real.coordinate
+    }
+
+    private func teleportPressed() {
+        guard let target = pin else { return flash("Tap the map to drop a pin first") }
+        guard ready() else { return }
+        if let from = currentReference {
+            let km = Geo.distance(from, target) / 1000
+            if km > 2 {
+                bigJump = BigJump(target: target, km: km)
+                return
+            }
+        }
+        engine.teleport(to: target)
+    }
+
+    private func travelPressed() {
+        guard let target = pin else { return flash("Tap the map to drop a pin first") }
+        guard ready() else { return }
+        startTravel(to: target)
+    }
+
+    private func startTravel(to target: CLLocationCoordinate2D) {
+        guard let from = currentReference else {
+            flash("No starting point known, so I teleported you there instead")
+            engine.teleport(to: target)
+            return
+        }
+        if !engine.isActive { engine.teleport(to: from) }
+        let start = engine.position ?? from
+        let mode = engine.travelMode
+        routing = true
+        Task {
+            do {
+                let r = try await RouteFinder.route(from: start, to: target, mode: mode)
+                engine.travel(along: r.points, averageSpeed: r.averageSpeed)
+                let secs = mode == .drive ? r.expectedTime : r.distance / mode.speed
+                flash(String(format: "Route: %.1f km, about %@", r.distance / 1000, Geo.formatDuration(seconds: secs)))
+            } catch {
+                engine.travel(along: [target], averageSpeed: nil)
+                flash("Couldn't get a road route, so going in a straight line")
+            }
+            routing = false
+        }
+    }
+
+    private func toggleJoystick() {
+        if showJoystick {
+            showJoystick = false
+            return
+        }
+        guard ready() else { return }
+        if !engine.isActive {
+            guard let start = pin ?? currentReference else { return flash("Drop a pin first") }
+            engine.teleport(to: start)
+        }
+        showJoystick = true
+    }
+
+    private func saveSpot() {
+        guard let p = pin ?? engine.position else { return flash("Drop a pin first") }
+        let name = saveName.trimmingCharacters(in: .whitespaces)
+        places.add(Place(name: name.isEmpty ? String(format: "%.4f, %.4f", p.latitude, p.longitude) : name,
+                         lat: p.latitude, lon: p.longitude))
+        flash("Saved")
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        if let c = Geo.parseLatLng(q) {
+            setPinAndFocus(c)
+            return
+        }
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = q
+        if let c = currentReference {
+            request.region = MKCoordinateRegion(center: c, latitudinalMeters: 50_000, longitudinalMeters: 50_000)
+        }
+        do {
+            let response = try await MKLocalSearch(request: request).start()
+            if let item = response.mapItems.first {
+                setPinAndFocus(item.placemark.coordinate)
+            } else {
+                flash("No match for \"\(q)\"")
+            }
+        } catch {
+            flash("No match for \"\(q)\"")
+        }
+    }
+
+    private func setPinAndFocus(_ c: CLLocationCoordinate2D) {
+        pin = c
+        withAnimation {
+            camera = .region(MKCoordinateRegion(center: c, latitudinalMeters: 1500, longitudinalMeters: 1500))
+        }
+    }
+
+    private func flash(_ message: String) {
+        withAnimation { toast = message }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            withAnimation { if toast == message { toast = nil } }
+        }
+    }
+}
