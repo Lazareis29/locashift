@@ -1,0 +1,8 @@
+ios/build/
+ios/Payload/
+ios/*.ipa
+ios/LocaShift.xcodeproj/
+ios/LocaShift/idevice/*.a
+ios/LocaShift/idevice/idevice.h
+/idevice/
+.DS_Store
