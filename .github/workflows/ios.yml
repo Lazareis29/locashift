@@ -57,6 +57,7 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: |
+          python3 tools/make_icon.py LocaShift/Assets.xcassets/AppIcon.appiconset/icon-1024.png
           brew install xcodegen
           xcodegen generate
 
@@ -66,7 +67,12 @@ jobs:
           set -o pipefail
           xcodebuild -project LocaShift.xcodeproj -target LocaShift -configuration Release -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            SYMROOT="$PWD/build" build | tee xcodebuild.log | grep -E "error:|warning: unable|BUILD" || true
+            SYMROOT="$PWD/build" build 2>&1 | tee xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          if ! grep -q "BUILD SUCCEEDED" xcodebuild.log; then
+            echo "::error::Xcode build failed"
+            grep -E "error:" -A4 xcodebuild.log | head -120
+            exit 1
+          fi
           test -d build/Release-iphoneos/LocaShift.app
 
       - name: Package .ipa
