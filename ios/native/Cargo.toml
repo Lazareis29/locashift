@@ -15,6 +15,9 @@ idevice-ffi = { path = "../../idevice/ffi" }
 boringtun = { version = "0.6", default-features = false }
 base64 = "0.22"
 
+# Same as idevice's own release profile, so its already-built crates are reused.
 [profile.release]
-opt-level = 3
+opt-level = "z"
 codegen-units = 1
+lto = true
+panic = "abort"

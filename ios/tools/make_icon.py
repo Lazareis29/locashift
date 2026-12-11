@@ -45,5 +45,22 @@ def main(path):
         f.write(png)
 
 
+def build_native_if_missing():
+    """On GitHub Actions, build LocaShift's Rust library (idevice + WireGuard
+    loopback) if the workflow hasn't already. Keeps older workflows working."""
+    import os
+    import subprocess
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(os.path.join(here, "..", ".."))
+    lib = os.path.join(root, "ios", "LocaShift", "idevice", "liblocashift_native.a")
+    if os.path.exists(lib):
+        return
+    print("Building LocaShift native library...", flush=True)
+    subprocess.run(["bash", os.path.join(here, "build_native.sh")], cwd=root, check=True)
+
+
 if __name__ == "__main__":
     main(sys.argv[1])
+    build_native_if_missing()
