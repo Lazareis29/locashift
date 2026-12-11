@@ -32,7 +32,7 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(inherited) $(PROJECT_DIR)/LocaShift/idevice"
         LIBRARY_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/LocaShift/idevice"
         OTHER_LDFLAGS: >-
-          $(inherited) -lidevice_ffi -lc++ -lresolv
+          $(inherited) -llocashift_native -lc++ -lresolv
           -framework Security -framework SystemConfiguration -framework CoreFoundation
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SUPPORTS_MACCATALYST: NO

@@ -6,3 +6,7 @@ ios/LocaShift/idevice/*.a
 ios/LocaShift/idevice/idevice.h
 /idevice/
 .DS_Store
+ios/LocaShift/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+ios/native/target/
+/idevice
+ios/native/Cargo.lock

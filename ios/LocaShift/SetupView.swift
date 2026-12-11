@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One-time setup: pairing file, LocalDevVPN, connection test.
+/// One-time setup: pairing file, WireGuard tunnel, connection test.
 struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var hasPairing = PairingStore.exists
@@ -11,6 +11,8 @@ struct SetupView: View {
     @State private var testOK = false
     @AppStorage("deviceIP") private var deviceIP = "10.7.0.1"
     @AppStorage("pairingPort") private var pairingPort = 0
+    @State private var configURL: URL? = try? Loopback.writeConfigFile()
+    @State private var wireGuardSeen = Loopback.wireGuardSeen
 
     private var pairingTypes: [UTType] {
         var t: [UTType] = [.propertyList, .xml, .data]
@@ -39,9 +41,20 @@ struct SetupView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Section("2. LocalDevVPN") {
-                    Text("Install LocalDevVPN from the App Store and turn it ON. It must stay on while LocaShift is faking your location.")
-                        .font(.footnote)
+                Section("2. WireGuard tunnel") {
+                    HStack {
+                        Image(systemName: wireGuardSeen ? "checkmark.circle.fill" : "circle.dashed")
+                            .foregroundStyle(wireGuardSeen ? Color.green : Color.secondary)
+                        Text(wireGuardSeen ? "WireGuard is connected to LocaShift" : "WireGuard not connected yet")
+                    }
+                    if let configURL {
+                        ShareLink(item: configURL) {
+                            Label("Add LocaShift tunnel to WireGuard", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    Text("Install WireGuard from the App Store. Tap the button above and choose WireGuard (or in WireGuard: + → Create from file → On My iPhone → LocaShift → LocaShift.conf). Then turn the LocaShift tunnel ON. It must stay on while faking your location. The tunnel stays inside this iPhone.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Check again") { wireGuardSeen = Loopback.wireGuardSeen }
                 }
 
                 Section("3. Developer Mode") {

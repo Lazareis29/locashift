@@ -28,7 +28,7 @@ enum PairingStore {
 
 /// Connection settings the user can change in Setup.
 struct LinkSettings {
-    /// LocalDevVPN's address for "this iPhone".
+    /// The WireGuard tunnel's address for "this iPhone".
     var deviceIP: String = "10.7.0.1"
     /// Leave nil to auto-detect.
     var port: UInt16? = nil
@@ -55,12 +55,12 @@ enum LinkError: LocalizedError {
         case .badAddress(let ip):
             return "\"\(ip)\" isn't a valid IP address. The default is 10.7.0.1."
         case .step(let step, let message):
-            return "\(step) failed: \(message). Check that LocalDevVPN is ON and the pairing file is for this iPhone."
+            return "\(step) failed: \(message). Check that the LocaShift tunnel is ON in the WireGuard app and the pairing file is for this iPhone."
         }
     }
 }
 
-/// Talks to this iPhone's own developer services (through LocalDevVPN) to set a simulated location.
+/// Talks to this iPhone's own developer services (through the WireGuard loopback) to set a simulated location.
 /// The same mechanism Xcode uses for "Simulate Location". All calls must run on `queue`.
 final class DeviceLink {
     static let shared = DeviceLink()
@@ -109,6 +109,7 @@ final class DeviceLink {
 
     private func connect(_ s: LinkSettings) throws {
         cleanup()
+        Loopback.start()
         let path = PairingStore.url.path
         guard FileManager.default.fileExists(atPath: path) else { throw LinkError.noPairingFile }
 

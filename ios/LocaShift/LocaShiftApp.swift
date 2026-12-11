@@ -6,6 +6,12 @@ struct LocaShiftApp: App {
     @StateObject private var engine = SpoofEngine()
     @StateObject private var places = PlacesStore()
     @StateObject private var real = RealLocation()
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        Loopback.start()
+        _ = try? Loopback.writeConfigFile()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +19,9 @@ struct LocaShiftApp: App {
                 .environmentObject(engine)
                 .environmentObject(places)
                 .environmentObject(real)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Loopback.start() }
+                }
         }
     }
 }

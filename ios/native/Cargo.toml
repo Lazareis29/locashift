@@ -1,0 +1,20 @@
+[package]
+name = "locashift-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# One static library for the app: the idevice FFI (MIT, jkcoxson/idevice)
+# plus LocaShift's own on-device WireGuard loopback (uses boringtun, BSD-3).
+[lib]
+name = "locashift_native"
+crate-type = ["staticlib"]
+
+[dependencies]
+idevice-ffi = { path = "../../idevice/ffi" }
+boringtun = { version = "0.6", default-features = false }
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
