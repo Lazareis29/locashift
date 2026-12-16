@@ -161,7 +161,11 @@ struct ContentView: View {
         case .joystick: mode = "joystick"
         default: mode = "holding"
         }
-        return String(format: "FAKE ON · %.5f, %.5f · %@ · %.0f km/h", p.latitude, p.longitude, mode, engine.currentSpeed * 3.6)
+        var text = String(format: "FAKE ON · %.5f, %.5f · %@ · %.0f mph", p.latitude, p.longitude, mode, engine.currentSpeed * 2.23694)
+        if let limit = engine.currentLimit {
+            text += String(format: " · %@ %.0f mph", engine.currentLimitPosted ? "limit" : "road speed", limit * 2.23694)
+        }
+        return text
     }
 
     private var statusColor: Color {
@@ -304,9 +308,10 @@ struct ContentView: View {
         Task {
             do {
                 let r = try await RouteFinder.route(from: start, to: target, mode: mode)
-                engine.travel(along: r.points, averageSpeed: r.averageSpeed)
+                engine.travel(along: r.points, averageSpeed: r.averageSpeed, speeds: r.speeds, posted: r.posted)
                 let secs = mode == .drive ? r.expectedTime : r.distance / mode.speed
-                flash(String(format: "Route: %.1f km, about %@", r.distance / 1000, Geo.formatDuration(seconds: secs)))
+                let limits = r.posted != nil ? " · following speed limits" : ""
+                flash(String(format: "Route: %.1f mi, about %@%@", r.distance / 1609.34, Geo.formatDuration(seconds: secs), limits))
             } catch {
                 engine.travel(along: [target], averageSpeed: nil)
                 flash("Couldn't get a road route, so going in a straight line")

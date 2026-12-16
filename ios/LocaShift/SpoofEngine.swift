@@ -28,6 +28,10 @@ final class SpoofEngine: ObservableObject {
     @Published private(set) var mode: Mode = .off
     @Published private(set) var position: CLLocationCoordinate2D?
     @Published private(set) var currentSpeed: Double = 0
+    /// Speed limit (m/s) of the road the fake drive is on, or nil when not following limits.
+    @Published private(set) var currentLimit: Double?
+    /// True when `currentLimit` is a posted limit, false when it's the road's typical speed.
+    @Published private(set) var currentLimitPosted = false
     @Published private(set) var remainingRoute: [CLLocationCoordinate2D] = []
     @Published private(set) var lastError: String?
     @Published private(set) var connected = false
@@ -40,6 +44,8 @@ final class SpoofEngine: ObservableObject {
     private var route: [CLLocationCoordinate2D] = []
     private var nextIdx = 0
     private var routeAverageSpeed: Double?
+    private var routeSpeeds: [Double]?
+    private var routePosted: [Bool]?
     private var joyBearing = 0.0
     private var joyMagnitude = 0.0
     private var speedFactor = 1.0
@@ -53,6 +59,7 @@ final class SpoofEngine: ObservableObject {
 
     func teleport(to c: CLLocationCoordinate2D) {
         position = c
+        currentLimit = nil
         route = []
         remainingRoute = []
         currentSpeed = 0
@@ -62,11 +69,15 @@ final class SpoofEngine: ObservableObject {
     }
 
     /// Follows `points` (e.g. an Apple Maps route). Starts from the current fake position.
-    func travel(along points: [CLLocationCoordinate2D], averageSpeed: Double?) {
+    func travel(along points: [CLLocationCoordinate2D], averageSpeed: Double?,
+                speeds: [Double]? = nil, posted: [Bool]? = nil) {
         guard !points.isEmpty, position != nil else { return }
         route = points
         nextIdx = 0
         routeAverageSpeed = averageSpeed
+        routeSpeeds = (speeds?.count == points.count - 1) ? speeds : nil
+        routePosted = posted
+        currentLimit = nil
         mode = .travel
         updateRemaining()
         startIfNeeded()
@@ -94,6 +105,7 @@ final class SpoofEngine: ObservableObject {
         route = []
         remainingRoute = []
         currentSpeed = 0
+        currentLimit = nil
         connected = false
         keepAlive.stop()
         DeviceLink.shared.queue.async { DeviceLink.shared.clear() }
@@ -132,7 +144,17 @@ final class SpoofEngine: ObservableObject {
             p = Geo.move(p, bearing: bearing, meters: currentSpeed * dt)
 
         case .travel:
-            let v = travelSpeed(from: p) * speedFactor
+            let v: Double
+            if followingLimits {
+                // Speed up and slow down like a car, never above the limit.
+                let target = limitSpeed(from: p) * min(speedFactor, 1)
+                let accel = target > currentSpeed ? 2.5 : 4.0 // m/s²
+                let change = min(max(target - currentSpeed, -accel * dt), accel * dt)
+                v = max(currentSpeed + change, 1)
+            } else {
+                currentLimit = nil
+                v = travelSpeed(from: p) * speedFactor
+            }
             var budget = v * dt
             while budget > 0, nextIdx < route.count {
                 let target = route[nextIdx]
@@ -150,6 +172,7 @@ final class SpoofEngine: ObservableObject {
             if nextIdx >= route.count {
                 mode = .hold
                 currentSpeed = 0
+                currentLimit = nil
                 route = []
             } else {
                 currentSpeed = v
@@ -170,6 +193,47 @@ final class SpoofEngine: ObservableObject {
             if Geo.distance(p, corner) < 30 {
                 let turn = Geo.turnAngle(Geo.bearing(p, corner), Geo.bearing(corner, route[nextIdx + 1]))
                 if turn > 50 { v = min(v, 5) } // ~18 km/h through the turn
+            }
+        }
+        return v
+    }
+
+    private var followingLimits: Bool {
+        travelMode == .drive && !(routeSpeeds ?? []).isEmpty
+    }
+
+    /// The current road's limit, slowing early enough for a lower limit or sharp turn ahead.
+    private func limitSpeed(from p: CLLocationCoordinate2D) -> Double {
+        guard let speeds = routeSpeeds, !speeds.isEmpty else { return travelMode.speed }
+        func limit(_ i: Int) -> Double { min(max(speeds[min(max(i, 0), speeds.count - 1)], 2), 40) }
+        let seg = nextIdx - 1
+        let here = limit(seg)
+        currentLimit = here
+        let segIndex = min(max(seg, 0), speeds.count - 1)
+        currentLimitPosted = routePosted.map { segIndex < $0.count ? $0[segIndex] : false } ?? false
+
+        // Look ahead up to 250 m and brake in time (about 2.5 m/s²) for anything slower.
+        var v = here
+        var dist = nextIdx < route.count ? Geo.distance(p, route[nextIdx]) : 0
+        var i = nextIdx
+        while i < route.count - 1, dist < 250 {
+            let upcoming = limit(i)
+            v = min(v, (upcoming * upcoming + 2 * 2.5 * dist).squareRoot())
+            if i + 2 < route.count {
+                let turn = Geo.turnAngle(Geo.bearing(route[i], route[i + 1]), Geo.bearing(route[i + 1], route[i + 2]))
+                if turn > 50 {
+                    let d = Geo.distance(p, route[i + 1])
+                    v = min(v, (25 + 2 * 2.5 * d).squareRoot()) // ~18 km/h through the turn
+                }
+            }
+            dist += Geo.distance(route[i], route[i + 1])
+            i += 1
+        }
+        if v > 4, nextIdx < route.count - 1 {
+            let corner = route[nextIdx]
+            if Geo.distance(p, corner) < 30 {
+                let turn = Geo.turnAngle(Geo.bearing(p, corner), Geo.bearing(corner, route[nextIdx + 1]))
+                if turn > 50 { v = min(v, 5) }
             }
         }
         return v
