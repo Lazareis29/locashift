@@ -10,11 +10,25 @@ enum RouteFinder {
         let points: [CLLocationCoordinate2D]
         let distance: Double      // meters
         let expectedTime: Double  // seconds
+        /// Speed (m/s) for each piece between two points: the road's speed limit when known.
+        var speeds: [Double]? = nil
+        /// For each piece: true when its speed is a posted speed limit.
+        var posted: [Bool]? = nil
         var averageSpeed: Double? { expectedTime > 0 ? distance / expectedTime : nil }
     }
 
+    /// Drive routes come with each road's speed limit (OpenStreetMap, via Valhalla);
+    /// if that service can't be reached, Apple Maps directions are used.
     static func route(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D,
                       mode: TravelMode) async throws -> Result {
+        if mode == .drive, let r = try? await SpeedLimits.route(from: a, to: b), r.points.count >= 2 {
+            return r
+        }
+        return try await appleRoute(from: a, to: b, mode: mode)
+    }
+
+    static func appleRoute(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D,
+                           mode: TravelMode) async throws -> Result {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: a))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: b))
