@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var pin: CLLocationCoordinate2D?
     @State private var query = ""
     @State private var showSetup = false
+    @State private var showSpeed = false
     @State private var showSaved = false
     @State private var showJoystick = false
     @State private var askSaveName = false
@@ -56,13 +57,18 @@ struct ContentView: View {
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(.black.opacity(0.8), in: Capsule())
                         .foregroundStyle(.white)
-                        .padding(.bottom, 260)
+                        .padding(.bottom, 306)
                 }
                 .transition(.opacity)
             }
         }
         .sheet(isPresented: $showSetup, onDismiss: { hasPairing = PairingStore.exists }) {
             SetupView()
+        }
+        .sheet(isPresented: $showSpeed) {
+            SpeedSheet()
+                .presentationDetents([.height(360), .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSaved) { savedSheet }
         .alert("Save this spot", isPresented: $askSaveName) {
@@ -170,7 +176,7 @@ struct ContentView: View {
         guard let p = engine.position else { return "FAKE ON" }
         let mode: String
         switch engine.mode {
-        case .travel: mode = "traveling"
+        case .travel: mode = engine.paused ? "paused" : "traveling"
         case .joystick: mode = "joystick"
         default: mode = "holding"
         }
@@ -213,6 +219,25 @@ struct ContentView: View {
                 ForEach(TravelMode.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+
+            HStack(spacing: 12) {
+                Button { showSpeed = true } label: {
+                    Label(engine.manualMPH.map { "Speed · " + String($0) + " mph" } ?? "Speed · Auto",
+                          systemImage: "speedometer")
+                        .monospacedDigit()
+                        .frame(minHeight: 40)
+                }
+                Spacer()
+                if engine.mode == .travel {
+                    Button { engine.togglePause() } label: {
+                        Label(engine.paused ? "Resume" : "Pause", systemImage: engine.paused ? "play.fill" : "pause.fill")
+                            .frame(minHeight: 40)
+                    }
+                    .disabled(routing)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 4)
 
             HStack(spacing: 8) {
                 Button("Teleport here") { teleportPressed() }
@@ -340,8 +365,8 @@ struct ContentView: View {
                 let r = try await RouteFinder.route(from: start, to: target, mode: mode)
                 guard !Task.isCancelled, engine.isActive else { return }
                 engine.travel(along: r.points, averageSpeed: r.averageSpeed, speeds: r.speeds, posted: r.posted)
-                let secs = mode == .drive ? r.expectedTime : r.distance / mode.speed
-                let limits = r.posted != nil ? " · following speed limits" : ""
+                let secs = engine.manualMPS.map { r.distance / $0 } ?? (mode == .drive ? r.expectedTime : r.distance / mode.speed)
+                let limits = engine.manualMPH == nil && r.posted != nil ? " · following speed limits" : ""
                 flash(String(format: "Route: %.1f mi, about %@%@", r.distance / 1609.34, Geo.formatDuration(seconds: secs), limits))
             } catch {
                 guard !Task.isCancelled, engine.isActive else { return }

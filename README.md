@@ -37,3 +37,17 @@ If the tunnel is off, enable the existing LocaShift tunnel. Setup includes optio
 **STOP** cancels pending route requests and retries. If the phone fails to acknowledge the reset, restore the connection and tap **Retry STOP**. Check the result in Maps.
 
 The WireGuard tunnel is local to the iPhone. Search and route requests can use online services including Apple Maps and Valhalla. Keep your pairing file private.
+
+## Build 11 simulated speed
+
+Choose Walk, Bike or Drive and tap **Speed · Auto**. Drag the slider, select Manual or tap a preset. The speed applies on the next simulation update. Automatic keeps the original road and turn behavior. In Manual, routes move at the selected speed and the joystick scales up to it at full tilt. Switching travel modes returns to Automatic and remembers the previous manual choice for each mode while the app stays open.
+
+| Mode | Manual range in mph | Presets in mph |
+| --- | --- | --- |
+| Walk | 1–8 | 2, 3, 5 |
+| Bike | 1–30 | 8, 12, 18 |
+| Drive | 1–80 | 25, 45, 65 |
+
+During Travel, **Pause** holds the simulated position. Change speed while paused and tap **Resume** to continue along the same route. **STOP** ends simulation. Use STOP for real GPS. These settings control simulated movement only. They cannot set the speed shown by Life360 independently of the route.
+
+Run the macOS simulation tests with `bash tests/run-speed-tests.sh`.

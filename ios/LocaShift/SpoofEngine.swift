@@ -16,6 +16,22 @@ enum TravelMode: String, CaseIterable, Identifiable {
         }
     }
 
+    var presets: [Int] {
+        switch self {
+        case .walk: return [2, 3, 5]
+        case .bike: return [8, 12, 18]
+        case .drive: return [25, 45, 65]
+        }
+    }
+
+    var maximumMPH: Int {
+        switch self {
+        case .walk: return 8
+        case .bike: return 30
+        case .drive: return 80
+        }
+    }
+
     var transport: MKDirectionsTransportType {
         self == .drive ? .automobile : .walking
     }
@@ -43,7 +59,42 @@ final class SpoofEngine: ObservableObject {
     @Published private(set) var verifiedPort: UInt16?
     var busy: Bool { checking || stopping }
     var canConfigure: Bool { !isActive && !busy && !clearPending }
-    @Published var travelMode: TravelMode = .walk
+    @Published var travelMode: TravelMode = .walk {
+        didSet {
+            guard oldValue != travelMode else { return }
+            manualMPH = nil
+            currentLimit = nil
+            currentSpeed = 0
+        }
+    }
+    @Published private(set) var manualMPH: Int?
+    @Published private(set) var paused = false
+    private var previousTargets: [TravelMode: Int] = [:]
+    var selectedMPH: Int { previousTargets[travelMode] ?? travelMode.presets[1] }
+    var manualMPS: Double? { manualMPH.map { Double($0) * 0.44704 } }
+
+    func selectSpeed(_ mph: Int?) {
+        if let mph {
+            let value = min(max(mph, 1), travelMode.maximumMPH)
+            previousTargets[travelMode] = value
+            manualMPH = value
+            currentLimit = nil
+        } else if manualMPH != nil {
+            manualMPH = nil
+            // Discard a high manual target when re-entering the automatic ramp.
+            currentSpeed = 0
+            speedFactor = 1
+        }
+    }
+
+    func togglePause() {
+        guard mode == .travel else { return }
+        paused.toggle()
+        currentSpeed = 0
+        lastTick = Date()
+        if paused { push() }
+    }
+
     @Published var realistic = true
 
     var isActive: Bool { mode != .off }
@@ -69,6 +120,7 @@ final class SpoofEngine: ObservableObject {
     func teleport(to c: CLLocationCoordinate2D) {
         guard !stopping, !clearPending else { return }
         if !isActive { lastError = nil }
+        paused = false
         position = c
         currentLimit = nil
         route = []
@@ -83,6 +135,8 @@ final class SpoofEngine: ObservableObject {
     func travel(along points: [CLLocationCoordinate2D], averageSpeed: Double?,
                 speeds: [Double]? = nil, posted: [Bool]? = nil) {
         guard isActive, !points.isEmpty, position != nil else { return }
+        paused = false
+        lastTick = Date()
         route = points
         nextIdx = 0
         routeAverageSpeed = averageSpeed
@@ -95,13 +149,14 @@ final class SpoofEngine: ObservableObject {
     }
 
     func setJoystick(bearing b: Double, magnitude m: Double) {
-        guard isActive, position != nil else { return }
+        guard isActive, !paused, position != nil else { return }
         if m < 0.1 {
             joyMagnitude = 0
             if mode == .joystick { mode = .hold; currentSpeed = 0 }
         } else {
             joyBearing = b
             joyMagnitude = min(m, 1)
+            currentLimit = nil
             mode = .joystick
             route = []
             remainingRoute = []
@@ -118,6 +173,7 @@ final class SpoofEngine: ObservableObject {
         stopping = true
         timer?.invalidate()
         timer = nil
+        paused = false
         mode = .off
         route = []
         remainingRoute = []
@@ -187,9 +243,11 @@ final class SpoofEngine: ObservableObject {
         keepAlive.start()
         guard timer == nil else { return }
         lastTick = Date()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let clock = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        timer = clock
+        RunLoop.main.add(clock, forMode: .common)
     }
 
     private func tick() {
@@ -201,8 +259,8 @@ final class SpoofEngine: ObservableObject {
         push()
     }
 
-    private func step(_ dt: Double) {
-        guard var p = position else { return }
+    func step(_ dt: Double) {
+        guard !paused, dt.isFinite, dt > 0, var p = position else { return }
         speedFactor = realistic ? min(max(speedFactor + Double.random(in: -0.04...0.04), 0.85), 1.15) : 1
 
         switch mode {
@@ -210,13 +268,15 @@ final class SpoofEngine: ObservableObject {
             currentSpeed = 0
 
         case .joystick:
-            currentSpeed = travelMode.speed * joyMagnitude * speedFactor
+            currentSpeed = (manualMPS ?? (travelMode.speed * speedFactor)) * joyMagnitude
             bearing = joyBearing
             p = Geo.move(p, bearing: bearing, meters: currentSpeed * dt)
 
         case .travel:
             let v: Double
-            if followingLimits {
+            if let manualMPS {
+                v = manualMPS
+            } else if followingLimits {
                 // Speed up and slow down like a car, never above the limit.
                 let target = limitSpeed(from: p) * min(speedFactor, 1)
                 let accel = target > currentSpeed ? 2.5 : 4.0 // m/s²
@@ -320,7 +380,7 @@ final class SpoofEngine: ObservableObject {
 
     private func push() {
         guard isActive, var c = position, operation == nil, !stopping, lastError == nil else { return }
-        if realistic {
+        if realistic && !paused && manualMPH == nil {
             let wobble = currentSpeed > 0.3 ? 1.5 : 0.6
             c = Geo.move(c, bearing: Double.random(in: 0..<360), meters: abs(Double.random(in: -1...1)) * wobble)
         }
