@@ -48,7 +48,7 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>LocaShift keeps running in the background while a fake location is active, so the location doesn't drop when you switch apps.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>LocaShift connects to this iPhone's own developer services through LocalDevVPN to set the location.</string>
+	<string>LocaShift connects to this iPhone's own developer services through its on-device WireGuard tunnel to set the location.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotepairing._tcp</string>

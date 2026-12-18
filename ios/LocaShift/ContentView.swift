@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var bigJump: BigJump?
     @State private var toast: String?
     @State private var routing = false
+    @State private var routeTask: Task<Void, Never>?
     @State private var hasPairing = PairingStore.exists
 
     struct BigJump: Identifiable {
@@ -36,7 +37,10 @@ struct ContentView: View {
                 if showJoystick {
                     HStack {
                         Spacer()
-                        JoystickView { b, m in engine.setJoystick(bearing: b, magnitude: m) }
+                        JoystickView { b, m in
+                            if m >= 0.1 && routing { cancelRoute() }
+                            engine.setJoystick(bearing: b, magnitude: m)
+                        }
                             .frame(width: 150, height: 150)
                     }
                 }
@@ -76,7 +80,7 @@ struct ContentView: View {
                 engine.travelMode = .drive
                 startTravel(to: jump.target)
             }
-            Button("Teleport anyway") { engine.teleport(to: jump.target) }
+            Button("Teleport anyway") { cancelRoute(); engine.teleport(to: jump.target) }
             Button("Cancel", role: .cancel) {}
         } message: { jump in
             Text(String(format: "That spot is %.1f km away. Driving there would take about %@. Jumping there instantly can look strange on Life360's map.",
@@ -139,20 +143,29 @@ struct ContentView: View {
 
     private var statusPill: some View {
         HStack {
-            Text(statusText)
+            Button { showSetup = true } label: {
+                Text(statusText)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(statusColor.opacity(0.9), in: Capsule())
                 .lineLimit(3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens connection details and repair options")
             Spacer()
         }
     }
 
     private var statusText: String {
+        if engine.stopping { return "Restoring real GPS…" }
+        if engine.clearPending { return "STOP unconfirmed · Tap for details" }
+        if engine.lastError != nil { return "Connection failed · Tap to repair" }
+        if engine.checking { return engine.detail }
         if routing { return "Finding a route…" }
-        if !engine.isActive { return "Fake location is OFF (real GPS)" }
-        if let err = engine.lastError { return err }
+        if !engine.isActive {
+            return engine.verifiedPort == nil ? "Fake location is OFF (real GPS)" : "Ready · Real GPS"
+        }
         if !engine.connected { return "Connecting to iPhone…" }
         guard let p = engine.position else { return "FAKE ON" }
         let mode: String
@@ -169,8 +182,9 @@ struct ContentView: View {
     }
 
     private var statusColor: Color {
-        if !engine.isActive { return .gray }
         if engine.lastError != nil { return .red }
+        if engine.busy { return .orange }
+        if !engine.isActive { return engine.verifiedPort == nil ? .gray : .green }
         return engine.connected ? .purple : .orange
     }
 
@@ -220,17 +234,17 @@ struct ContentView: View {
             .buttonStyle(.bordered)
 
             Button(role: .destructive) {
+                cancelRoute()
                 showJoystick = false
                 engine.stop()
-                flash("Back to your real location")
             } label: {
-                Text("STOP: back to real location")
+                Text(engine.clearPending ? "Retry STOP" : "STOP: back to real location")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
-            .disabled(!engine.isActive)
+            .disabled((!engine.isActive && !engine.clearPending) || engine.stopping)
         }
         .padding(12)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
@@ -263,6 +277,14 @@ struct ContentView: View {
     // MARK: - Actions
 
     private func ready() -> Bool {
+        if engine.stopping || engine.clearPending {
+            flash("Finish stopping the previous session first")
+            return false
+        }
+        if engine.isActive && engine.lastError != nil {
+            showSetup = true
+            return false
+        }
         hasPairing = PairingStore.exists
         if !hasPairing {
             showSetup = true
@@ -286,6 +308,7 @@ struct ContentView: View {
                 return
             }
         }
+        cancelRoute()
         engine.teleport(to: target)
     }
 
@@ -295,7 +318,14 @@ struct ContentView: View {
         startTravel(to: target)
     }
 
+    private func cancelRoute() {
+        routeTask?.cancel()
+        routeTask = nil
+        routing = false
+    }
+
     private func startTravel(to target: CLLocationCoordinate2D) {
+        cancelRoute()
         guard let from = currentReference else {
             flash("No starting point known, so I teleported you there instead")
             engine.teleport(to: target)
@@ -305,14 +335,16 @@ struct ContentView: View {
         let start = engine.position ?? from
         let mode = engine.travelMode
         routing = true
-        Task {
+        routeTask = Task { @MainActor in
             do {
                 let r = try await RouteFinder.route(from: start, to: target, mode: mode)
+                guard !Task.isCancelled, engine.isActive else { return }
                 engine.travel(along: r.points, averageSpeed: r.averageSpeed, speeds: r.speeds, posted: r.posted)
                 let secs = mode == .drive ? r.expectedTime : r.distance / mode.speed
                 let limits = r.posted != nil ? " · following speed limits" : ""
                 flash(String(format: "Route: %.1f mi, about %@%@", r.distance / 1609.34, Geo.formatDuration(seconds: secs), limits))
             } catch {
+                guard !Task.isCancelled, engine.isActive else { return }
                 engine.travel(along: [target], averageSpeed: nil)
                 flash("Couldn't get a road route, so going in a straight line")
             }
@@ -330,6 +362,7 @@ struct ContentView: View {
             guard let start = pin ?? currentReference else { return flash("Drop a pin first") }
             engine.teleport(to: start)
         }
+        cancelRoute()
         showJoystick = true
     }
 

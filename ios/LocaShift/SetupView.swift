@@ -6,13 +6,12 @@ struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var hasPairing = PairingStore.exists
     @State private var importing = false
-    @State private var testing = false
-    @State private var testResult: String?
-    @State private var testOK = false
+    @EnvironmentObject private var engine: SpoofEngine
+    @State private var fileError: String?
+    @State private var confirmRemoval = false
     @AppStorage("deviceIP") private var deviceIP = "10.7.0.1"
     @AppStorage("pairingPort") private var pairingPort = 0
     @State private var configURL: URL? = try? Loopback.writeConfigFile()
-    @State private var wireGuardSeen = Loopback.wireGuardSeen
 
     private var pairingTypes: [UTType] {
         var t: [UTType] = [.propertyList, .xml, .data]
@@ -33,28 +32,33 @@ struct SetupView: View {
                     Button(hasPairing ? "Replace pairing file" : "Import pairing file") { importing = true }
                     if hasPairing {
                         Button("Remove pairing file", role: .destructive) {
-                            PairingStore.remove()
-                            hasPairing = false
+                            confirmRemoval = true
                         }
                     }
+                    if let fileError { Text(fileError).foregroundStyle(.red) }
                     Text("Make it on your Mac with iLoader (Manage Pairing Files), then AirDrop it to this iPhone or save it in Files. You can also drop it into LocaShift's folder with Finder (iPhone → Files → LocaShift), named pairingFile.plist.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                .disabled(!engine.canConfigure)
 
                 Section("2. WireGuard tunnel") {
-                    HStack {
-                        Image(systemName: wireGuardSeen ? "checkmark.circle.fill" : "circle.dashed")
-                            .foregroundStyle(wireGuardSeen ? Color.green : Color.secondary)
-                        Text(wireGuardSeen ? "WireGuard is connected to LocaShift" : "WireGuard not connected yet")
+                    TimelineView(.periodic(from: .now, by: 2)) { _ in
+                        let wireGuardSeen = Loopback.wireGuardSeen
+                        Label(wireGuardSeen ? "Recent tunnel traffic" : "No recent tunnel traffic",
+                              systemImage: wireGuardSeen ? "waveform" : "circle.dashed")
+                            .foregroundStyle(.secondary)
                     }
                     if let configURL {
                         ShareLink(item: configURL) {
                             Label("Add LocaShift tunnel to WireGuard", systemImage: "square.and.arrow.up")
                         }
                     }
-                    Text("Install WireGuard from the App Store. Tap the button above and choose WireGuard (or in WireGuard: + → Create from file → On My iPhone → LocaShift → LocaShift.conf). Then turn the LocaShift tunnel ON. It must stay on while faking your location. The tunnel stays inside this iPhone.")
+                    Text("If the LocaShift tunnel is already in WireGuard, keep it and turn it on. For first setup, share the file above with WireGuard. Leave the tunnel on during trips.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Button("Check again") { wireGuardSeen = Loopback.wireGuardSeen }
+                    DisclosureGroup("Connect automatically with Shortcuts") {
+                        Text("In Shortcuts, open Automation and choose App. Select LocaShift, Is Opened and Run Immediately. Add Set VPN, choose Connect and select the LocaShift tunnel. This can switch off another VPN. Leave the tunnel on when switching apps during a trip.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("3. Developer Mode") {
@@ -62,20 +66,24 @@ struct SetupView: View {
                         .font(.footnote)
                 }
 
-                Section("4. Test") {
-                    Button {
-                        runTest()
-                    } label: {
-                        HStack {
-                            Text("Test connection")
-                            if testing { Spacer(); ProgressView() }
-                        }
+                Section("4. Connection") {
+                    HStack {
+                        if engine.busy { ProgressView() }
+                        Text(engine.detail)
+                            .foregroundStyle(engine.lastError == nil ? Color.primary : Color.red)
                     }
-                    .disabled(testing || !hasPairing)
-                    if let testResult {
-                        Text(testResult)
-                            .font(.footnote)
-                            .foregroundStyle(testOK ? .green : .red)
+                    if engine.lastError != nil {
+                        Button(engine.clearPending ? "Retry STOP" : "Repair Connection") { engine.repair() }
+                            .disabled(engine.busy || !hasPairing)
+                        Text("Retries the connection without deleting your pairing file or saved places.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if !engine.isActive {
+                        Button("Test connection") { engine.checkConnection() }
+                            .disabled(engine.busy || !hasPairing)
+                    }
+                    if engine.isActive {
+                        Text("Stop the simulation to edit pairing or advanced settings.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
@@ -91,6 +99,9 @@ struct SetupView: View {
                             .keyboardType(.numberPad)
                     }
                 }
+                .disabled(!engine.canConfigure)
+                .onChange(of: deviceIP) { _, _ in engine.settingsChanged() }
+                .onChange(of: pairingPort) { _, _ in engine.settingsChanged() }
 
                 Section {
                     Text("LocaShift keeps itself running in the background while faking, so leave it open in the app switcher. Pressing STOP returns the iPhone to its real GPS.")
@@ -103,44 +114,31 @@ struct SetupView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: pairingTypes) { result in
-                switch result {
-                case .success(let url):
+            .confirmationDialog("Remove this iPhone’s pairing file?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                Button("Remove pairing file", role: .destructive) {
+                    guard engine.canConfigure else { return }
                     do {
-                        try PairingStore.importFile(from: url)
-                        hasPairing = true
-                        testResult = nil
-                    } catch {
-                        testOK = false
-                        testResult = "Couldn't import that file: \(error.localizedDescription)"
-                    }
-                case .failure(let error):
-                    testOK = false
-                    testResult = error.localizedDescription
+                        try PairingStore.remove()
+                        hasPairing = false
+                        fileError = nil
+                        engine.settingsChanged()
+                    } catch { fileError = error.localizedDescription }
                 }
             }
-        }
-    }
-
-    private func runTest() {
-        testing = true
-        testResult = nil
-        let settings = LinkSettings.load()
-        DeviceLink.shared.queue.async {
-            let message: String
-            let ok: Bool
-            do {
-                try DeviceLink.shared.testConnection(settings: settings)
-                ok = true
-                message = "Connected! LocaShift can control this iPhone's location."
-            } catch {
-                ok = false
-                message = error.localizedDescription
-            }
-            DispatchQueue.main.async {
-                testing = false
-                testOK = ok
-                testResult = message
+            .fileImporter(isPresented: $importing, allowedContentTypes: pairingTypes) { result in
+                guard engine.canConfigure else {
+                    fileError = "Please wait for the connection check to finish, then import again."
+                    return
+                }
+                do {
+                    try PairingStore.importFile(from: result.get())
+                    hasPairing = true
+                    fileError = nil
+                    engine.settingsChanged()
+                    engine.checkConnection()
+                } catch {
+                    fileError = error.localizedDescription
+                }
             }
         }
     }

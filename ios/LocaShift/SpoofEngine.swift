@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import Combine
 import MapKit
 
 enum TravelMode: String, CaseIterable, Identifiable {
@@ -35,7 +36,13 @@ final class SpoofEngine: ObservableObject {
     @Published private(set) var remainingRoute: [CLLocationCoordinate2D] = []
     @Published private(set) var lastError: String?
     @Published private(set) var connected = false
-    @Published private(set) var connecting = false
+    @Published private(set) var checking = false
+    @Published private(set) var stopping = false
+    @Published private(set) var clearPending = false
+    @Published private(set) var detail = "Ready to test."
+    @Published private(set) var verifiedPort: UInt16?
+    var busy: Bool { checking || stopping }
+    var canConfigure: Bool { !isActive && !busy && !clearPending }
     @Published var travelMode: TravelMode = .walk
     @Published var realistic = true
 
@@ -52,12 +59,16 @@ final class SpoofEngine: ObservableObject {
     private var bearing = 0.0
     private var timer: Timer?
     private var lastTick = Date()
-    private var pushInFlight = false
+    private var operation: LinkRequest?
+    private var expiry: Task<Void, Never>?
+    private let device = DeviceLink.shared
     private let keepAlive = KeepAlive()
 
     // MARK: - Commands
 
     func teleport(to c: CLLocationCoordinate2D) {
+        guard !stopping, !clearPending else { return }
+        if !isActive { lastError = nil }
         position = c
         currentLimit = nil
         route = []
@@ -71,7 +82,7 @@ final class SpoofEngine: ObservableObject {
     /// Follows `points` (e.g. an Apple Maps route). Starts from the current fake position.
     func travel(along points: [CLLocationCoordinate2D], averageSpeed: Double?,
                 speeds: [Double]? = nil, posted: [Bool]? = nil) {
-        guard !points.isEmpty, position != nil else { return }
+        guard isActive, !points.isEmpty, position != nil else { return }
         route = points
         nextIdx = 0
         routeAverageSpeed = averageSpeed
@@ -84,7 +95,7 @@ final class SpoofEngine: ObservableObject {
     }
 
     func setJoystick(bearing b: Double, magnitude m: Double) {
-        guard position != nil else { return }
+        guard isActive, position != nil else { return }
         if m < 0.1 {
             joyMagnitude = 0
             if mode == .joystick { mode = .hold; currentSpeed = 0 }
@@ -97,8 +108,14 @@ final class SpoofEngine: ObservableObject {
         }
     }
 
-    /// Back to the real GPS.
+    /// Cancel queued work before clearing so an earlier attempt cannot resume the route.
     func stop() {
+        guard !stopping else { return }
+        expiry?.cancel()
+        operation?.cancel()
+        operation = nil
+        checking = false
+        stopping = true
         timer?.invalidate()
         timer = nil
         mode = .off
@@ -107,13 +124,66 @@ final class SpoofEngine: ObservableObject {
         currentSpeed = 0
         currentLimit = nil
         connected = false
-        keepAlive.stop()
-        DeviceLink.shared.queue.async { DeviceLink.shared.clear() }
+        verifiedPort = nil
+        lastError = nil
+        detail = "Restoring real GPS…"
+        device.queue.async { [device] in
+            let result = Result { try device.clear() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.keepAlive.stop()
+                self.stopping = false
+                switch result {
+                case .success:
+                    self.clearPending = false
+                    self.detail = "Simulation stopped."
+                case .failure(let error):
+                    self.clearPending = true
+                    self.lastError = "Couldn’t confirm STOP. " + error.localizedDescription
+                    self.detail = self.lastError ?? ""
+                }
+            }
+        }
+    }
+
+    /// Startup and Setup share the same serial connection. Neither sends a location.
+    func onForeground() {
+        guard PairingStore.exists, !busy, !clearPending else { return }
+        if isActive {
+            if lastError != nil { repair() }
+        } else if verifiedPort == nil && LinkSettings.load().deviceIP == LinkSettings.defaultIP {
+            checkConnection()
+        }
+    }
+
+    func checkConnection() {
+        guard canConfigure, PairingStore.exists else { return }
+        submit(nil)
+    }
+
+    func repair() {
+        guard !busy else { return }
+        if clearPending { stop(); return }
+        guard operation == nil else { return }
+        LinkSettings.forgetPort()
+        lastError = nil
+        if isActive { push() } else { checkConnection() }
+    }
+
+    func settingsChanged() {
+        guard canConfigure else { return }
+        expiry?.cancel()
+        lastError = nil
+        verifiedPort = nil
+        detail = "Ready to test."
+        LinkSettings.forgetPort()
+        device.queue.async { [device] in device.disconnect() }
     }
 
     // MARK: - Loop
 
     private func startIfNeeded() {
+        expiry?.cancel()
         keepAlive.start()
         guard timer == nil else { return }
         lastTick = Date()
@@ -126,7 +196,8 @@ final class SpoofEngine: ObservableObject {
         let now = Date()
         let dt = min(now.timeIntervalSince(lastTick), 5)
         lastTick = now
-        step(dt)
+        guard operation == nil, lastError == nil else { return }
+        if connected { step(dt) }
         push()
     }
 
@@ -247,34 +318,74 @@ final class SpoofEngine: ObservableObject {
         remainingRoute = [p] + route[nextIdx...]
     }
 
-    /// Sends the position to the iPhone. Skips a beat if the previous send is still running.
     private func push() {
-        guard mode != .off, var c = position, !pushInFlight else { return }
+        guard isActive, var c = position, operation == nil, !stopping, lastError == nil else { return }
         if realistic {
-            // Real GPS wobbles a little, even standing still.
             let wobble = currentSpeed > 0.3 ? 1.5 : 0.6
             c = Geo.move(c, bearing: Double.random(in: 0..<360), meters: abs(Double.random(in: -1...1)) * wobble)
         }
-        pushInFlight = true
-        if !connected { connecting = true }
+        submit(c)
+    }
+
+    private func submit(_ target: CLLocationCoordinate2D?) {
+        guard operation == nil else { return }
+        expiry?.cancel()
+        let token = LinkRequest()
+        operation = token
+        lastError = nil
+        if !connected {
+            checking = true
+            verifiedPort = nil
+            detail = "Checking connection…"
+        }
         let settings = LinkSettings.load()
-        let target = c
-        DeviceLink.shared.queue.async { [weak self] in
-            let errorText: String?
-            do {
-                try DeviceLink.shared.set(target, settings: settings)
-                errorText = nil
-            } catch {
-                errorText = error.localizedDescription
+        device.queue.async { [device, weak self] in
+            let result = Result {
+                try device.perform(target: target, settings: settings, request: token) { message in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.operation === token else { return }
+                        self.connected = false
+                        self.verifiedPort = nil
+                        self.checking = true
+                        self.detail = message
+                    }
+                }
             }
-            Task { @MainActor in
-                guard let self else { return }
-                self.pushInFlight = false
-                self.connecting = false
-                guard self.mode != .off else { return } // stopped meanwhile
-                self.lastError = errorText
-                self.connected = errorText == nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.operation === token else { return }
+                self.operation = nil
+                self.checking = false
+                switch result {
+                case .success(let port):
+                    let first = !self.connected
+                    self.connected = target != nil
+                    if first {
+                        self.lastTick = Date()
+                        self.verifiedPort = port
+                        self.detail = target == nil ? "Connection verified on port \(port). No location sent." : "Sending updates on port \(port)."
+                    }
+                    if target == nil {
+                        // A command may have arrived during startup. Send the current pin once.
+                        if self.isActive { self.push() } else { self.expireIdleConnection() }
+                    }
+                case .failure(let error):
+                    self.connected = false
+                    self.verifiedPort = nil
+                    self.lastError = error.localizedDescription
+                    self.detail = error.localizedDescription
+                    self.currentSpeed = 0
+                }
             }
+        }
+    }
+
+    private func expireIdleConnection() {
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 45_000_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.canConfigure else { return }
+            self.verifiedPort = nil
+            self.detail = "Last test passed. The next command will reconnect."
+            self.device.queue.async { [device = self.device] in device.disconnect() }
         }
     }
 }

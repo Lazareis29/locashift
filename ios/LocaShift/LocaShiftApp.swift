@@ -9,7 +9,6 @@ struct LocaShiftApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        Loopback.start()
         _ = try? Loopback.writeConfigFile()
     }
 
@@ -19,8 +18,9 @@ struct LocaShiftApp: App {
                 .environmentObject(engine)
                 .environmentObject(places)
                 .environmentObject(real)
+                .onAppear { engine.onForeground() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Loopback.start() }
+                    if phase == .active { engine.onForeground() }
                 }
         }
     }
