@@ -5,6 +5,9 @@ struct SpeedSheet: View {
     @EnvironmentObject private var engine: SpoofEngine
     @Environment(\.dismiss) private var dismiss
 
+    @StateObject private var reader = SpeedReader()
+    @Environment(\.scenePhase) private var phase
+
     private var automatic: Binding<Bool> {
         Binding(get: { engine.manualMPH == nil }, set: { automatic in
             engine.selectSpeed(automatic ? nil : engine.selectedMPH)
@@ -50,9 +53,16 @@ struct SpeedSheet: View {
                     Text(explanation)
                         .font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    diagnostics
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
+            }
+            .onAppear { if engine.isActive { reader.start() } }
+            .onDisappear { reader.stop() }
+            .onChange(of: phase) { _, newPhase in
+                if newPhase != .active { reader.stop() }
+                else if engine.isActive { reader.start() }
             }
             .navigationTitle("\(engine.travelMode.rawValue) speed")
             .navigationBarTitleDisplayMode(.inline)
@@ -60,6 +70,66 @@ struct SpeedSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+    }
+
+    private func mphText(_ value: Double?) -> String {
+        guard let value else { return "Unavailable" }
+        return String(format: "%.1f mph", value / 0.44704)
+    }
+
+    private var diagnostics: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Toggle("Smooth movement", isOn: $engine.smoothMovement)
+                .font(.subheadline.weight(.semibold))
+            Text(engine.smoothMovement ? "Up to 4 updates per second while moving." : "One update per second while moving.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if reader.listening {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    readings(at: context.date)
+                }
+                if !engine.isActive {
+                    Button("End speed check") { reader.stop() }
+                }
+            } else {
+                Button("Check iPhone speed") { reader.start() }
+                Text("Read the current iOS feed without starting a route. Nothing is saved.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func readings(at now: Date) -> some View {
+        let sample = reader.sample
+        VStack(alignment: .leading, spacing: 6) {
+            if engine.isActive {
+                LabeledContent("Route speed", value: mphText(engine.currentSpeed))
+                LabeledContent("Updates sent", value: engine.delivery.rate().map {
+                    String(format: "%.1f / sec", $0)
+                } ?? "Waiting…")
+            }
+            if let problem = reader.problem {
+                Text(problem)
+            } else if sample.fresh(at: now) {
+                LabeledContent("iPhone speed", value: mphText(sample.speed))
+                LabeledContent("From positions", value: mphText(sample.estimate))
+                LabeledContent("Time between fixes", value: sample.gap.map {
+                    String(format: "%.2f sec", $0)
+                } ?? "Waiting…")
+                if let simulated = sample.simulated {
+                    LabeledContent("iOS simulation flag", value: simulated ? "Yes" : "No")
+                }
+                Text(sample.speed == nil
+                     ? "iOS supplied a position without a valid speed. The estimate uses the last two positions."
+                     : "The iPhone reading comes from Core Location. Other apps decide what to display.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(sample.timestamp == nil ? "Waiting for a fresh iPhone position…" : "No fresh iPhone position in 5 seconds.")
+            }
+        }
+        .font(.subheadline.monospacedDigit())
     }
 
     private var explanation: String {

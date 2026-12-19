@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// One-time setup: pairing file, WireGuard tunnel, connection test.
 struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var hasPairing = PairingStore.exists
     @State private var importing = false
     @EnvironmentObject private var engine: SpoofEngine
@@ -107,6 +108,9 @@ struct SetupView: View {
                     Text("LocaShift keeps itself running in the background while faking, so leave it open in the app switcher. Pressing STOP returns the iPhone to its real GPS.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { hasPairing = PairingStore.exists }
             }
             .navigationTitle("Setup")
             .toolbar {

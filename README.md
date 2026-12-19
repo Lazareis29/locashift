@@ -51,3 +51,22 @@ Choose Walk, Bike or Drive and tap **Speed · Auto**. Drag the slider, select Ma
 During Travel, **Pause** holds the simulated position. Change speed while paused and tap **Resume** to continue along the same route. **STOP** ends simulation. Use STOP for real GPS. These settings control simulated movement only. They cannot set the speed shown by Life360 independently of the route.
 
 Run the macOS simulation tests with `bash tests/run-speed-tests.sh`.
+
+## Build 12 · iPhone speed check
+
+While stationary, try **Drive → Speed → 45 mph** on a simulated route. Tap **Speed** again and leave the panel open for 10–15 seconds. Smooth movement requests a new coordinate up to four times per second. Switch it off to compare one update per second. Idle and paused positions use the slower rate. More frequent sends can increase battery use.
+
+| Reading | Meaning |
+| --- | --- |
+| Route speed | Speed used by the route engine. |
+| Updates sent | Successful location commands per second over the last five seconds. |
+| iPhone speed | The speed Core Location actually supplied to LocaShift. Unavailable means iOS supplied no valid speed. Zero is a distinct reading. |
+| From positions | Straight-line estimate between the last two fresh iOS positions. GPS noise and corners affect it. |
+| Time between fixes | Time between the last two positions received from iOS. |
+| iOS simulation flag | How Core Location identifies the latest fix when source information is available. |
+
+You can also use **Speed → Check iPhone speed** with LocaShift stopped. This observes the phone's location feed without sending a position. Use it to compare a different test source separately. The checker discards its readings when the sheet closes or the app leaves the foreground. It sends no measurements to a server.
+
+A position can move even if iOS provides no speed. The location simulation service accepts a coordinate. The panel never substitutes an estimate for a missing iOS speed. Other apps choose how to classify motion and what to display. Their speed and driving indicators are unverified.
+
+**STOP** ends a LocaShift route. Confirm the real position in Maps before relying on location services. The Mac test command above checks route timing, simulated link delays and Core Location samples without connecting to a phone.

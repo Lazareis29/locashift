@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var routing = false
     @State private var routeTask: Task<Void, Never>?
     @State private var hasPairing = PairingStore.exists
+    @Environment(\.scenePhase) private var scenePhase
 
     struct BigJump: Identifiable {
         let id = UUID()
@@ -62,12 +63,15 @@ struct ContentView: View {
                 .transition(.opacity)
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { hasPairing = PairingStore.exists }
+        }
         .sheet(isPresented: $showSetup, onDismiss: { hasPairing = PairingStore.exists }) {
             SetupView()
         }
         .sheet(isPresented: $showSpeed) {
             SpeedSheet()
-                .presentationDetents([.height(360), .large])
+                .presentationDetents([.height(585), .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSaved) { savedSheet }

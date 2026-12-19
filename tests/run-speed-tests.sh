@@ -9,5 +9,7 @@ sed -e '/^final class KeepAlive:/,$d' \
     -e 's/import MapKit/enum MKDirectionsTransportType { case walking, automobile }/' \
     ios/LocaShift/SpoofEngine.swift > "$tmp/Engine.swift"
 echo 'final class KeepAlive { func start() {} ; func stop() {} }' >> "$tmp/Engine.swift"
-swiftc -swift-version 5 ios/LocaShift/{Geo,ConnectionPolicy}.swift "$tmp/Engine.swift" tests/RouteSpeedTests.swift -o "$tmp/route-tests"
+swiftc -swift-version 5 ios/LocaShift/{Geo,ConnectionPolicy,Playback,SpeedReader}.swift "$tmp/Engine.swift" tests/RouteSpeedTests.swift -o "$tmp/route-tests"
+"$tmp/route-tests"
+swiftc -swift-version 5 ios/LocaShift/{Geo,ConnectionPolicy,Playback,SpeedReader}.swift "$tmp/Engine.swift" tests/DeliveryTests.swift -o "$tmp/route-tests"
 "$tmp/route-tests"

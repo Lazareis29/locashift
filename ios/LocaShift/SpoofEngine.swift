@@ -37,7 +37,7 @@ enum TravelMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Holds the fake position, moves it over time, and pushes it to the iPhone once per second.
+/// Holds the fake position, moves it over time, and sends one position at a time to the iPhone.
 @MainActor
 final class SpoofEngine: ObservableObject {
     enum Mode { case off, hold, travel, joystick }
@@ -91,7 +91,7 @@ final class SpoofEngine: ObservableObject {
         guard mode == .travel else { return }
         paused.toggle()
         currentSpeed = 0
-        lastTick = Date()
+        updateTimer()
         if paused { push() }
     }
 
@@ -109,7 +109,19 @@ final class SpoofEngine: ObservableObject {
     private var speedFactor = 1.0
     private var bearing = 0.0
     private var timer: Timer?
-    private var lastTick = Date()
+    private var playback = PlaybackClock()
+    private(set) var delivery = DeliveryWindow()
+    @Published var smoothMovement = true {
+        didSet {
+            guard smoothMovement != oldValue else { return }
+            delivery = DeliveryWindow()
+            updateTimer()
+        }
+    }
+    private var interval: TimeInterval {
+        let moving = !paused && (mode == .travel || mode == .joystick)
+        return moving && smoothMovement ? PlaybackClock.smoothInterval : PlaybackClock.standardInterval
+    }
     private var operation: LinkRequest?
     private var expiry: Task<Void, Never>?
     private let device = DeviceLink.shared
@@ -136,7 +148,6 @@ final class SpoofEngine: ObservableObject {
                 speeds: [Double]? = nil, posted: [Bool]? = nil) {
         guard isActive, !points.isEmpty, position != nil else { return }
         paused = false
-        lastTick = Date()
         route = points
         nextIdx = 0
         routeAverageSpeed = averageSpeed
@@ -150,6 +161,7 @@ final class SpoofEngine: ObservableObject {
 
     func setJoystick(bearing b: Double, magnitude m: Double) {
         guard isActive, !paused, position != nil else { return }
+        let before = mode
         if m < 0.1 {
             joyMagnitude = 0
             if mode == .joystick { mode = .hold; currentSpeed = 0 }
@@ -161,6 +173,7 @@ final class SpoofEngine: ObservableObject {
             route = []
             remainingRoute = []
         }
+        if before != mode { updateTimer() }
     }
 
     /// Cancel queued work before clearing so an earlier attempt cannot resume the route.
@@ -173,6 +186,7 @@ final class SpoofEngine: ObservableObject {
         stopping = true
         timer?.invalidate()
         timer = nil
+        delivery = DeliveryWindow()
         paused = false
         mode = .off
         route = []
@@ -241,27 +255,36 @@ final class SpoofEngine: ObservableObject {
     private func startIfNeeded() {
         expiry?.cancel()
         keepAlive.start()
-        guard timer == nil else { return }
-        lastTick = Date()
-        let clock = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        delivery = DeliveryWindow()
+        updateTimer()
+    }
+
+    private func updateTimer() {
+        playback.reset()
+        guard isActive else { return }
+        if timer?.timeInterval == interval { return }
+        timer?.invalidate()
+        let clock = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        clock.tolerance = interval * 0.05
         timer = clock
         RunLoop.main.add(clock, forMode: .common)
     }
 
     private func tick() {
-        let now = Date()
-        let dt = min(now.timeIntervalSince(lastTick), 5)
-        lastTick = now
-        guard operation == nil, lastError == nil else { return }
-        if connected { step(dt) }
+        guard isActive, !stopping, connected, lastError == nil else { return }
+        let period = interval
+        guard let dt = playback.consume(at: ProcessInfo.processInfo.systemUptime,
+                                        ready: operation == nil, interval: period) else { return }
+        step(dt)
+        if interval != period { updateTimer() }
         push()
     }
 
     func step(_ dt: Double) {
         guard !paused, dt.isFinite, dt > 0, var p = position else { return }
-        speedFactor = realistic ? min(max(speedFactor + Double.random(in: -0.04...0.04), 0.85), 1.15) : 1
+        speedFactor = realistic ? min(max(speedFactor + Double.random(in: -0.04...0.04) * sqrt(min(dt, 1)), 0.85), 1.15) : 1
 
         switch mode {
         case .off, .hold:
@@ -380,8 +403,8 @@ final class SpoofEngine: ObservableObject {
 
     private func push() {
         guard isActive, var c = position, operation == nil, !stopping, lastError == nil else { return }
-        if realistic && !paused && manualMPH == nil {
-            let wobble = currentSpeed > 0.3 ? 1.5 : 0.6
+        if mode == .hold && realistic && !paused && manualMPH == nil {
+            let wobble = 0.6
             c = Geo.move(c, bearing: Double.random(in: 0..<360), meters: abs(Double.random(in: -1...1)) * wobble)
         }
         submit(c)
@@ -419,8 +442,9 @@ final class SpoofEngine: ObservableObject {
                 case .success(let port):
                     let first = !self.connected
                     self.connected = target != nil
+                    if target != nil { self.delivery.record() }
                     if first {
-                        self.lastTick = Date()
+                        self.playback.reset()
                         self.verifiedPort = port
                         self.detail = target == nil ? "Connection verified on port \(port). No location sent." : "Sending updates on port \(port)."
                     }
