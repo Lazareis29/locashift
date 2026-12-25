@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var routing = false
     @State private var routeTask: Task<Void, Never>?
     @State private var hasPairing = PairingStore.exists
+    @StateObject private var feed = LimitFeed()
     @Environment(\.scenePhase) private var scenePhase
 
     struct BigJump: Identifiable {
@@ -261,7 +262,26 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
+Button(feed.running ? "End real drive" : "Real drive (only shows speed limit)") {
+                if feed.running {
+                    feed.stop()
+                } else {
+                    cancelRoute()
+                    showJoystick = false
+                    engine.stop()
+                    feed.start()
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(.blue)
+            .disabled(engine.stopping || routing)
 
+            if !feed.status.isEmpty {
+                Text(feed.status)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Button(role: .destructive) {
                 cancelRoute()
                 showJoystick = false
